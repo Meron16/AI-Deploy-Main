@@ -1,142 +1,80 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { DetectionResult } from "../types";
+import { RepairReport } from "../repair/repairEngine";
+import { DeployLogger, DetectionResult } from "../types";
 import { runCommand } from "./commandRunner";
-import { applyAutoFixActions } from "./autoFixer";
-import { getAiDeployConfig } from "./config";
-import { ensureDockerfile } from "./dockerfileGenerator";
-import { DeployLogger } from "../types";
 import { formatEnvKeySummary, loadProjectEnvVars } from "./envLoader";
 
+export interface PreparationResult {
+  ok: boolean;
+  reports: Array<{ root: string; label: string; report: RepairReport }>;
+  blockers: string[];
+}
+
+/**
+ * Pre-deploy: install dependencies, then run the repair engine on every deploy root. The
+ * engine verifies with a real build, so a broken project is repaired BEFORE it is sent to a
+ * cloud host — and is never deployed if it cannot be fixed.
+ */
 export async function prepareForDeployment(
   workspaceRoot: string,
   detection: DetectionResult,
-  logger: DeployLogger
-): Promise<void> {
-  const installRoot = resolveInstallRoot(workspaceRoot, detection);
+  logger: DeployLogger,
+  repair: (root: string, label: string) => Promise<RepairReport>
+): Promise<PreparationResult> {
+  const roots = collectDeployRoots(workspaceRoot, detection);
+  const installRoot = detection.layout.kind === "monorepo" ? workspaceRoot : roots[0]?.root ?? workspaceRoot;
   await ensureDependenciesInstalled(installRoot, logger);
 
-  const roots = collectDeployRoots(workspaceRoot, detection);
-  for (const root of roots) {
-    await ensureDockerfile(root, detection);
-    await applyAutoFixActions(
-      root,
-      [{ kind: "package-json", label: "Ensure start script" }],
-      detection,
-      logger,
-      { workspaceRoot }
-    );
-    await validateEnvironment(root, workspaceRoot, detection, logger);
-    await runLocalBuildIfEnabled(root, detection, logger);
+  const result: PreparationResult = { ok: true, reports: [], blockers: [] };
+  for (const { root, label } of roots) {
+    await logEnvironment(root, workspaceRoot, logger);
+    const report = await repair(root, label);
+    result.reports.push({ root, label, report });
+    if (report.status === "blocked" || report.status === "failed" || report.status === "aborted") {
+      result.ok = false;
+      result.blockers.push(`${label}: ${report.blockers[0] ?? report.summary}`);
+    }
   }
+  return result;
 }
 
-function resolveInstallRoot(workspaceRoot: string, detection: DetectionResult): string {
-  if (detection.layout.kind === "monorepo") {
-    return workspaceRoot;
+function collectDeployRoots(workspaceRoot: string, detection: DetectionResult): Array<{ root: string; label: string }> {
+  if (detection.layout.kind === "monorepo" && detection.layout.backendRoot && detection.layout.frontendRoot) {
+    return [
+      { root: detection.layout.backendRoot, label: "backend" },
+      { root: detection.layout.frontendRoot, label: "frontend" }
+    ];
   }
-  return detection.layout.backendRoot ?? detection.layout.frontendRoot ?? workspaceRoot;
-}
-
-function collectDeployRoots(workspaceRoot: string, detection: DetectionResult): string[] {
-  if (detection.layout.kind === "monorepo") {
-    const roots = new Set<string>();
-    if (detection.layout.backendRoot) {
-      roots.add(detection.layout.backendRoot);
-    }
-    if (detection.layout.frontendRoot) {
-      roots.add(detection.layout.frontendRoot);
-    }
-    if (roots.size === 0) {
-      roots.add(workspaceRoot);
-    }
-    return [...roots];
-  }
-  return [workspaceRoot];
+  return [{ root: workspaceRoot, label: detection.projectType === "node" ? "backend" : "app" }];
 }
 
 async function ensureDependenciesInstalled(installRoot: string, logger: DeployLogger): Promise<void> {
-  const hasModules = await hasNodeModules(installRoot);
+  const hasModules = await fs.access(path.join(installRoot, "node_modules")).then(() => true, () => false);
   if (hasModules) {
     return;
   }
-
-  logger(`[AI Deploy] node_modules missing — running npm install in ${installRoot}`);
+  logger(`[AI Deploy] node_modules missing — installing dependencies in ${installRoot}`);
   const result = await runCommand(installRoot, "npm install", logger);
   if (!result.success) {
-    logger("[AI Deploy] npm install failed — trying npm install --legacy-peer-deps");
-    await runCommand(installRoot, "npm install --legacy-peer-deps", logger);
+    logger("[AI Deploy] npm install failed — the repair engine will diagnose it.");
   }
 }
 
-async function runLocalBuildIfEnabled(
-  deployRoot: string,
-  detection: DetectionResult,
-  logger: DeployLogger
-): Promise<void> {
-  const settings = getAiDeployConfig();
-  if (!settings.runLocalBuildFirst || !detection.hasBuildScript) {
-    return;
-  }
-
-  const isBackend =
-    detection.projectType === "node" ||
-    detection.projectType === "fullstack" ||
-    detection.framework.toLowerCase().includes("nestjs") ||
-    detection.framework.toLowerCase().includes("express");
-
-  if (!isBackend && detection.projectType !== "next" && detection.projectType !== "nuxt") {
-    return;
-  }
-
-  logger(`[AI Deploy] Running local build in ${deployRoot} before deploy...`);
-  const result = await runCommand(deployRoot, "npm run build", logger);
-  if (!result.success) {
-    logger("[AI Deploy] Local build failed — auto-fix will attempt repairs during deploy retries.");
-  }
-}
-
-async function validateEnvironment(
-  deployRoot: string,
-  workspaceRoot: string,
-  detection: DetectionResult,
-  logger: DeployLogger
-): Promise<void> {
-  const { vars, sources } = await loadProjectEnvVars(deployRoot, workspaceRoot);
-  const needsDatabase =
-    detection.framework.toLowerCase().includes("nestjs") ||
-    detection.framework.toLowerCase().includes("typeorm");
-
+async function logEnvironment(root: string, workspaceRoot: string, logger: DeployLogger): Promise<void> {
+  const { vars, sources } = await loadProjectEnvVars(root, workspaceRoot);
   if (sources.length === 0) {
-    logger("[AI Deploy] Warning: no .env file found for this deploy target.");
+    logger("[AI Deploy] No .env file found for this service (values are never printed).");
   } else {
     logger(`[AI Deploy] Environment keys ready: ${formatEnvKeySummary(vars)}`);
-  }
-
-  if (needsDatabase && !vars.DATABASE_URL?.trim()) {
-    logger("[AI Deploy] Warning: DATABASE_URL missing from .env — add it or use Railway Postgres.");
-  }
-}
-
-async function hasNodeModules(root: string): Promise<boolean> {
-  try {
-    await fs.access(path.join(root, "node_modules"));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function readPackageJson(dir: string): Promise<{ workspaces?: string[] } | undefined> {
-  try {
-    const raw = await fs.readFile(path.join(dir, "package.json"), "utf8");
-    return JSON.parse(raw) as { workspaces?: string[] };
-  } catch {
-    return undefined;
   }
 }
 
 export async function isNpmWorkspaceRoot(dir: string): Promise<boolean> {
-  const pkg = await readPackageJson(dir);
-  return Array.isArray(pkg?.workspaces) && pkg.workspaces.length > 0;
+  try {
+    const pkg = JSON.parse(await fs.readFile(path.join(dir, "package.json"), "utf8")) as { workspaces?: unknown };
+    return Array.isArray(pkg.workspaces) ? pkg.workspaces.length > 0 : Boolean(pkg.workspaces);
+  } catch {
+    return false;
+  }
 }

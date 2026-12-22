@@ -12,6 +12,11 @@ export async function runDeployPreflight(
   await runCommand(projectRoot, "node -v", logger, { optional: true });
   await runCommand(projectRoot, "npm -v", logger, { optional: true });
 
+  if (targets.includes("render")) {
+    await runCommand(projectRoot, "render --version", logger, { optional: true });
+    await runCommand(projectRoot, "render whoami -o json --confirm", logger, { optional: true });
+  }
+
   if (targets.includes("fly")) {
     const flyctl = await runCommand(projectRoot, "flyctl version", logger, { optional: true });
     if (!flyctl.success) {

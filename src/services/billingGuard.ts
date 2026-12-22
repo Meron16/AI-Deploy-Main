@@ -19,5 +19,14 @@ export function isFlyPaymentRequired(output: string): boolean {
 }
 
 export function isCloudBillingBlocked(output: string): boolean {
-  return isRailwayTrialExpired(output) || isFlyPaymentRequired(output);
+  return isRailwayTrialExpired(output) || isFlyPaymentRequired(output) || isRenderPlanBlocked(output);
+}
+
+export function isRenderPlanBlocked(output: string): boolean {
+  const text = output.toLowerCase();
+  return (
+    text.includes("upgrade your plan") ||
+    text.includes("free instance hours") ||
+    (text.includes("suspended") && text.includes("render"))
+  );
 }

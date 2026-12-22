@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { DeployLogger } from "../types";
 import { runCommand } from "./commandRunner";
 import { parseEnvFile } from "./envLoader";
-import { isRailwayTrialExpired } from "./localDockerVerifier";
+import { isRailwayTrialExpired } from "./billingGuard";
 
 const RAILWAY_DATABASE_KEYS = ["DATABASE_URL", "DATABASE_PRIVATE_URL", "PGDATABASE"];
 

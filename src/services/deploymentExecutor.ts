@@ -7,6 +7,7 @@ import { DeploymentTarget } from "./deploymentStrategy";
 import { runStreamingCommand, runCommand } from "./commandRunner";
 import { syncDotenvForDeploy } from "./envSync";
 import { deployWithFly } from "./flyDeployer";
+import { deployWithRender } from "./renderDeployer";
 import { deployWithTunnel } from "./tunnelDeployer";
 
 const execAsync = promisify(exec);
@@ -40,8 +41,11 @@ export async function deployWithTarget(
   if (target === "fly") {
     return deployWithFly(projectRoot, logger, workspaceRoot);
   }
+  if (target === "render") {
+    return deployWithRender(projectRoot, logger, workspaceRoot);
+  }
   if (target === "tunnel") {
-    return deployWithTunnel(projectRoot, logger);
+    return deployWithTunnel(projectRoot, logger, workspaceRoot);
   }
   return deployWithRailway(projectRoot, logger, workspaceRoot);
 }

@@ -1,193 +1,171 @@
-import { DetectionResult, DeployLogger } from "../types";
-import { resolveDeploymentInsight } from "./aiAnalyzer";
+import { DeployLogger, DetectionResult } from "../types";
+import { classifyOutput } from "../repair/errorClassifier";
+import { RepairReport } from "../repair/repairEngine";
+import { analyzeDeploymentFailure } from "./deploymentInsight";
 import { applyAutoFixActions } from "./autoFixer";
 import { runOptionalDiagnostic } from "./commandRunner";
-import { getAiDeployConfig } from "./config";
 import { deployWithTarget } from "./deploymentExecutor";
-import { isCloudBillingBlocked, isFlyPaymentRequired, isRailwayTrialExpired } from "./billingGuard";
-import { getBaselineRecoveryActions, mergeRecoveryActions } from "./recoveryPipeline";
-import {
-  buildDeploymentStrategy,
-  collectDeployTargets,
-  DeploymentTarget
-} from "./deploymentStrategy";
+import { extractDeployUrls, pickPrimaryDeployUrl } from "./deployResultParser";
+import { collectDeployTargets, DeploymentTarget, TargetChoice } from "./deploymentStrategy";
+
+export interface HealingHooks {
+  /** Diagnose + repair the project using a failed cloud build as evidence. */
+  repair(seedOutput: string, root: string, label: string): Promise<RepairReport>;
+  maxAttempts: number;
+  allowTunnelFallback: boolean;
+  choice: TargetChoice;
+  onProgress?(message: string): void;
+  /** Called after the backend deploys and before the frontend, to wire the API URL. */
+  configureFrontend?(frontendRoot: string, backendUrl: string): Promise<void>;
+}
+
+export interface TargetOutcome {
+  label: string;
+  target: DeploymentTarget;
+  root: string;
+  success: boolean;
+  url?: string;
+  summary: string;
+  output: string;
+}
 
 export interface SelfHealingResult {
   success: boolean;
   output: string;
   strategySummary: string;
+  outcomes: TargetOutcome[];
+  blockers: string[];
 }
 
 export async function deployWithSelfHealing(
   workspaceRoot: string,
   detection: DetectionResult,
-  logger: DeployLogger
+  logger: DeployLogger,
+  hooks: HealingHooks
 ): Promise<SelfHealingResult> {
-  const strategy = buildDeploymentStrategy(detection);
-  const targets = collectDeployTargets(detection, workspaceRoot);
-  const maxAttempts = getAiDeployConfig().maxRetries;
+  const targets = collectDeployTargets(detection, workspaceRoot, hooks.choice);
+  const outcomes: TargetOutcome[] = [];
+  const blockers: string[] = [];
+  let backendUrl: string | undefined;
 
-  logger(`[AI Deploy] Strategy: ${strategy.category} -> ${strategy.primaryTarget}`);
-  logger(`[AI Deploy] Strategy rationale: ${strategy.rationale}`);
-  logger(`[AI Deploy] Max retry attempts: ${maxAttempts}`);
-
-  const outputs: string[] = [];
-  let allSucceeded = true;
-
-  for (const deployTarget of targets) {
-    logger(`[AI Deploy] Deploying ${deployTarget.label} from ${deployTarget.root} via ${deployTarget.target}`);
-    const result = await deploySingleRootWithHealing(
-      deployTarget.root,
-      detection,
-      deployTarget.target,
-      strategy.fallbackTarget,
-      workspaceRoot,
-      maxAttempts,
-      logger
-    );
-    outputs.push(`[${deployTarget.label}] ${result.output}`);
-    if (!result.success) {
-      allSucceeded = false;
+  for (const t of targets) {
+    if (t.label === "frontend" && backendUrl && hooks.configureFrontend) {
+      hooks.onProgress?.("Configuring frontend integration");
+      await hooks.configureFrontend(t.root, backendUrl).catch((e: unknown) => logger(`[AI Deploy] Could not wire the backend URL into the frontend: ${e instanceof Error ? e.message : String(e)}`));
+    }
+    const outcome = await deployTarget(t.root, t.label, t.target, detection, workspaceRoot, logger, hooks);
+    outcomes.push(outcome);
+    if (!outcome.success) {
+      blockers.push(outcome.summary);
       break;
+    }
+    if (t.label === "backend" || t.label === "fullstack") {
+      backendUrl = outcome.url;
     }
   }
 
-  const combinedOutput = outputs.join("\n\n");
-  if (allSucceeded) {
-    return {
-      success: true,
-      output: combinedOutput,
-      strategySummary: `${strategy.category} deployed (${targets.map((t) => t.label).join(" + ")})`
-    };
-  }
-
+  const success = outcomes.length === targets.length && outcomes.every((o) => o.success);
   return {
-    success: false,
-    output: combinedOutput,
-    strategySummary: `${strategy.category} attempted via ${targets.map((t) => `${t.label}:${t.target}`).join(", ")}`
+    success,
+    output: outcomes.map((o) => `[${o.label}] ${o.output}`).join("\n\n"),
+    strategySummary: outcomes.map((o) => `${o.label}:${o.target}:${o.success ? "ok" : "failed"}`).join(", "),
+    outcomes,
+    blockers
   };
 }
 
-async function deploySingleRootWithHealing(
-  projectRoot: string,
+async function deployTarget(
+  root: string,
+  label: string,
+  initialTarget: DeploymentTarget,
   detection: DetectionResult,
-  primaryTarget: DeploymentTarget,
-  fallbackTarget: DeploymentTarget | undefined,
   workspaceRoot: string,
-  maxAttempts: number,
-  logger: DeployLogger
-): Promise<{ success: boolean; output: string }> {
-  let activeTarget = primaryTarget;
+  logger: DeployLogger,
+  hooks: HealingHooks
+): Promise<TargetOutcome> {
+  let target = initialTarget;
   let lastOutput = "";
+  const seenSignatures = new Set<string>();
   const appliedFixKeys = new Set<string>();
+  const fail = (summary: string): TargetOutcome => ({ label, target, root, success: false, summary, output: `${lastOutput}\n\n[AI Deploy] ${summary}` });
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    logger(`[AI Deploy] Attempt ${attempt}/${maxAttempts}: deploying via ${activeTarget}`);
+  for (let attempt = 1; attempt <= hooks.maxAttempts; attempt += 1) {
+    hooks.onProgress?.(`Deploying ${label} to ${target} (attempt ${attempt}/${hooks.maxAttempts})`);
+    logger(`[AI Deploy] Attempt ${attempt}/${hooks.maxAttempts}: ${label} → ${target}`);
 
-    let deploymentResult: { success: boolean; output: string };
+    let result: { success: boolean; output: string };
     try {
-      deploymentResult = await deployWithTarget(
-        projectRoot,
-        activeTarget,
-        logger,
-        workspaceRoot
-      );
+      result = await deployWithTarget(root, target, logger, workspaceRoot);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      deploymentResult = { success: false, output: message };
-      logger(`[AI Deploy] Deploy setup error: ${message}`);
+      result = { success: false, output: error instanceof Error ? error.message : String(error) };
+    }
+    lastOutput = result.output;
+
+    if (result.success) {
+      const url = pickPrimaryDeployUrl(extractDeployUrls(result.output));
+      return { label, target, root, success: true, url, summary: url ? `Deployed to ${url}` : "Deployed", output: result.output };
     }
 
-    lastOutput = deploymentResult.output;
-    logger("[AI Deploy] Deployment output:");
-    logger(lastOutput);
+    const evidence = await enrichFailureOutput(root, target, lastOutput, logger);
+    const diags = classifyOutput(evidence);
 
-    if (deploymentResult.success) {
-      return { success: true, output: lastOutput };
+    // Genuine blockers: credentials and money are never invented.
+    const billing = diags.find((d) => d.category === "billing");
+    if (billing) {
+      if (hooks.allowTunnelFallback && label !== "frontend" && target !== "tunnel") {
+        logger("[AI Deploy] Provider needs a paid plan. Tunnel fallback is enabled in settings, so the backend will be exposed from THIS machine (demo only).");
+        target = "tunnel";
+        continue;
+      }
+      return fail(`${billing.blocker} Choose a free provider in settings (aiDeploy.backendProvider) or enable it yourself.`);
+    }
+    const auth = diags.find((d) => d.category === "auth");
+    if (auth) {
+      return fail(`${auth.blocker}`);
     }
 
-    const enrichedOutput = await enrichFailureOutput(projectRoot, lastOutput, logger);
-    const insight = await resolveDeploymentInsight(enrichedOutput, detection, logger);
-    logger(`[AI Deploy][Insight] ${insight.reason}`);
-    logger(`[AI Deploy][Insight] ${insight.summary}`);
-
-    if (insight.fallbackTarget && insight.fallbackTarget !== activeTarget) {
-      logger(`[AI Deploy] Switching deploy target to ${insight.fallbackTarget}`);
-      activeTarget = insight.fallbackTarget;
-    } else if (
-      fallbackTarget &&
-      attempt >= 2 &&
-      activeTarget === primaryTarget &&
-      fallbackTarget !== primaryTarget
-    ) {
-      logger(`[AI Deploy] Trying fallback target: ${fallbackTarget}`);
-      activeTarget = fallbackTarget;
+    const signature = diags.map((d) => d.id).sort().join(",") || evidence.replace(/\d+/g, "#").slice(-300);
+    if (seenSignatures.has(signature)) {
+      return fail("The same failure came back after a repair. Stopping instead of retrying blindly.");
     }
+    seenSignatures.add(signature);
 
-    if (isFlyPaymentRequired(enrichedOutput) && activeTarget !== "tunnel" && activeTarget !== "vercel") {
-      logger("[AI Deploy] Fly.io requires a credit card — switching to free Cloudflare tunnel");
-      activeTarget = "tunnel";
-    } else if (isRailwayTrialExpired(enrichedOutput) && (activeTarget === "railway" || activeTarget === "fly")) {
-      logger("[AI Deploy] Railway/Fly billing blocked — switching to free Cloudflare tunnel");
-      activeTarget = "tunnel";
-    }
-
-    if (!insight.shouldRetry && !isCloudBillingBlocked(enrichedOutput) && activeTarget !== "tunnel") {
-      return {
-        success: false,
-        output: `${enrichedOutput}\n\n[AI Deploy][Insight] ${insight.reason}\n${insight.summary}`
-      };
-    }
-
-    if (attempt === maxAttempts) {
+    if (attempt === hooks.maxAttempts) {
       break;
     }
 
-    const recoveryActions = mergeRecoveryActions(
-      insight.autoFixActions,
-      getBaselineRecoveryActions(activeTarget, enrichedOutput)
-    ).filter((action) => {
-      const key = `${action.kind}:${action.command ?? action.label}`;
+    hooks.onProgress?.(`Diagnosing ${label} failure`);
+    const report = await hooks.repair(evidence, root, label);
+    logger(`[AI Deploy] Repair result: ${report.status} — ${report.summary}`);
+    if (report.status === "blocked" || report.status === "failed" || report.status === "aborted") {
+      return fail(report.blockers[0] ?? report.summary);
+    }
+    if (report.status === "unverified" && report.filesChanged.length === 0) {
+      return fail(report.summary);
+    }
+
+    const insight = analyzeDeploymentFailure(evidence, detection);
+    const providerActions = insight.autoFixActions.filter((a) => {
+      const key = `${a.kind}:${a.command ?? a.label}`;
       if (appliedFixKeys.has(key)) {
         return false;
       }
       appliedFixKeys.add(key);
       return true;
     });
-
-    logger(`[AI Deploy] Auto-fix phase for attempt ${attempt} (${recoveryActions.length} actions)`);
-    await applyAutoFixActions(projectRoot, recoveryActions, detection, logger, {
-      workspaceRoot,
-      deployTarget: activeTarget
-    });
-
-    logger(`[AI Deploy] Retrying deploy (attempt ${attempt + 1}/${maxAttempts})...`);
+    if (providerActions.length > 0) {
+      await applyAutoFixActions(root, providerActions, detection, logger, { workspaceRoot, deployTarget: target });
+    }
+    logger("[AI Deploy] Retrying deployment after verified repair…");
   }
 
-  return {
-    success: false,
-    output: `${lastOutput}\n\n[AI Deploy] Deployment failed after ${maxAttempts} attempts with auto-fix retries.`
-  };
+  return fail(`Deployment did not succeed after ${hooks.maxAttempts} attempts.`);
 }
 
-async function enrichFailureOutput(
-  projectRoot: string,
-  failureOutput: string,
-  logger: DeployLogger
-): Promise<string> {
-  if (failureOutput.toLowerCase().includes("vercel") || failureOutput.toLowerCase().includes("fly")) {
+async function enrichFailureOutput(root: string, target: DeploymentTarget, failureOutput: string, logger: DeployLogger): Promise<string> {
+  if (target !== "railway") {
     return failureOutput;
   }
-
-  const logs = await runOptionalDiagnostic(
-    projectRoot,
-    "railway logs --build --latest --lines 150",
-    logger
-  );
-
-  if (!logs.trim()) {
-    return failureOutput;
-  }
-
-  return `${failureOutput}\n\n[Railway build logs]\n${logs}`;
+  const logs = await runOptionalDiagnostic(root, "railway logs --build --latest --lines 150", logger);
+  return logs.trim() ? `${failureOutput}\n\n[Railway build logs]\n${logs}` : failureOutput;
 }

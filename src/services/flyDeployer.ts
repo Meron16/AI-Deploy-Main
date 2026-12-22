@@ -4,7 +4,10 @@ import { exec } from "node:child_process";
 import { promisify } from "node:util";
 import { CommandResult, DeployLogger } from "../types";
 import { runCommand } from "./commandRunner";
+import { ENV_KEY_RE } from "../core/envPolicy";
+import { defaultExtraPaths, NodeExecutor } from "../core/exec";
 import { loadProjectEnvVars } from "./envLoader";
+import { isFlyPaymentRequired } from "./billingGuard";
 
 const execAsync = promisify(exec);
 
@@ -124,9 +127,17 @@ async function ensureFlyApp(
 ): Promise<string> {
   const existing = await readFlyAppName(projectRoot);
   if (existing) {
-    logger(`[AI Deploy] Using existing Fly app: ${existing}`);
-    await ensureFlyToml(projectRoot, existing);
-    return existing;
+    const listed = await runCommand(
+      projectRoot,
+      `${cli.command} ${[...cli.baseArgs, "apps", "list"].join(" ")}`,
+      logger,
+      { optional: true }
+    );
+    if (listed.output.toLowerCase().includes(existing.toLowerCase())) {
+      logger(`[AI Deploy] Using existing Fly app: ${existing}`);
+      return existing;
+    }
+    logger(`[AI Deploy] fly.toml names ${existing} but the app does not exist on this account — recreating`);
   }
 
   const appName = await deriveFlyAppName(projectRoot);
@@ -140,6 +151,10 @@ async function ensureFlyApp(
     { optional: true }
   );
 
+  if (isFlyPaymentRequired(named.output)) {
+    throw new Error(named.output || "Fly.io requires a credit card to create apps.");
+  }
+
   if (named.success || /already exists/i.test(named.output)) {
     await ensureFlyToml(projectRoot, appName);
     logger(`[AI Deploy] Fly app ready: ${appName}`);
@@ -152,10 +167,21 @@ async function ensureFlyApp(
     logger,
     { optional: true }
   );
+
+  if (isFlyPaymentRequired(generated.output)) {
+    throw new Error(generated.output || "Fly.io requires a credit card to create apps.");
+  }
+
   const parsed =
     generated.output.match(/New app created:\s*([a-z0-9-]+)/i)?.[1] ??
-    generated.output.match(/app[:\s]+([a-z0-9-]+)/i)?.[1] ??
-    appName;
+    generated.output.match(/app[:\s]+([a-z0-9-]+)/i)?.[1];
+
+  if (!parsed) {
+    throw new Error(
+      generated.output || named.output || "Could not create a Fly.io app. Use tunnel fallback or add a card at fly.io/dashboard."
+    );
+  }
+
   await ensureFlyToml(projectRoot, parsed);
   logger(`[AI Deploy] Fly app ready: ${parsed}`);
   return parsed;
@@ -245,15 +271,18 @@ async function syncEnvToFly(
     return;
   }
 
-  for (const [key, value] of entries) {
-    const quoted = value.includes(" ") || value.includes("&") ? `"${value.replace(/"/g, '\\"')}"` : value;
-    await runCommand(
-      projectRoot,
-      `${cli.command} ${[...cli.baseArgs, "secrets", "set", `${key}=${quoted}`, "--app", appName, "--stage"].join(" ")}`,
-      logger,
-      { optional: true }
-    );
+  // Secrets travel on STDIN via `secrets import` — never interpolated into a shell command line.
+  const valid = entries.filter(([key]) => ENV_KEY_RE.test(key));
+  const lines = valid.map(([key, value]) => `${key}="${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, "\\n")}"`);
+  const command = cli.command.replace(/^"|"$/g, "");
+  const result = await new NodeExecutor(defaultExtraPaths()).run(
+    [command, ...cli.baseArgs, "secrets", "import", "--app", appName, "--stage"],
+    { cwd: projectRoot, input: `${lines.join("\n")}\n`, timeoutMs: 120_000 }
+  );
+  if (!result.success) {
+    logger("[AI Deploy] Warning: could not stage Fly secrets. Set them with `flyctl secrets import` manually.");
+    return;
   }
 
-  logger(`[AI Deploy] Staged ${entries.length} Fly secrets from .env`);
+  logger(`[AI Deploy] Staged ${valid.length} Fly secrets from .env`);
 }

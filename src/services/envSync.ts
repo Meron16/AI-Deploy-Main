@@ -1,7 +1,11 @@
 import { spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
 import { DeployLogger } from "../types";
+import { ENV_KEY_RE, selectFrontendEnv } from "../core/envPolicy";
+import { NodeExecutor } from "../core/exec";
 import { formatEnvKeySummary, isSensitiveEnvKey, loadProjectEnvVars } from "./envLoader";
 
 const execAsync = promisify(exec);
@@ -16,7 +20,7 @@ function subprocessEnv(): NodeJS.ProcessEnv {
 
 export async function syncDotenvForDeploy(
   deployRoot: string,
-  target: "railway" | "vercel" | "fly" | "tunnel",
+  target: "railway" | "vercel" | "fly" | "render" | "tunnel",
   logger: DeployLogger,
   workspaceRoot?: string
 ): Promise<void> {
@@ -39,11 +43,32 @@ export async function syncDotenvForDeploy(
     await syncEnvToRailway(deployRoot, vars, logger);
     return;
   }
+  if (target === "render") {
+    logger("[AI Deploy] Render environment is synced during service create / update.");
+    return;
+  }
   if (target === "fly" || target === "tunnel") {
     logger("[AI Deploy] Skipping remote env sync for this target (local .env / Fly secrets handled separately).");
     return;
   }
-  await syncEnvToVercel(deployRoot, vars, logger);
+  // Frontend host: never forward backend secrets. Only this project's own env files are considered.
+  const own = await loadProjectEnvVars(deployRoot);
+  const serverSide = await usesServerSideFramework(deployRoot);
+  const selection = selectFrontendEnv(own.vars, serverSide);
+  for (const w of selection.withheld) {
+    logger(`[AI Deploy] Not sending ${w.key} to Vercel: ${w.reason}.`);
+  }
+  await syncEnvToVercel(deployRoot, selection.send, logger);
+}
+
+async function usesServerSideFramework(root: string): Promise<boolean> {
+  try {
+    const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+    const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+    return Boolean(deps.next || deps.nuxt);
+  } catch {
+    return false;
+  }
 }
 
 async function syncEnvToRailway(
@@ -59,6 +84,10 @@ async function syncEnvToRailway(
       continue;
     }
 
+    if (!ENV_KEY_RE.test(key)) {
+      logger(`[AI Deploy] Skipping variable with an invalid name.`);
+      continue;
+    }
     const label = isSensitiveEnvKey(key) ? `${key}=***` : `${key}=${value}`;
     logger(`[AI Deploy] Setting Railway variable: ${label}`);
 
@@ -101,7 +130,7 @@ async function setRailwayVariable(
   });
 }
 
-async function syncEnvToVercel(
+export async function syncEnvToVercel(
   projectRoot: string,
   vars: Record<string, string>,
   logger: DeployLogger
@@ -110,7 +139,7 @@ async function syncEnvToVercel(
   let synced = 0;
 
   for (const [key, value] of Object.entries(vars)) {
-    if (!value.trim()) {
+    if (!value.trim() || !ENV_KEY_RE.test(key)) {
       continue;
     }
 
@@ -118,8 +147,7 @@ async function syncEnvToVercel(
     logger(`[AI Deploy] Setting Vercel variable: ${label}`);
 
     for (const environment of ["production", "preview"] as const) {
-      const ok = await setVercelVariable(projectRoot, cli, key, value, environment);
-      if (ok) {
+      if (await setVercelVariable(projectRoot, cli, key, value, environment)) {
         synced += 1;
       }
     }
@@ -128,6 +156,7 @@ async function syncEnvToVercel(
   logger(`[AI Deploy] Synced Vercel variables (${synced} sets across production/preview)`);
 }
 
+/** The value travels on STDIN — never on the command line and never through a shell. */
 async function setVercelVariable(
   projectRoot: string,
   cli: { command: string; baseArgs: string[] },
@@ -135,30 +164,11 @@ async function setVercelVariable(
   value: string,
   environment: "production" | "preview"
 ): Promise<boolean> {
-  const args = [
-    ...cli.baseArgs,
-    "env",
-    "add",
-    key,
-    environment,
-    "--value",
-    value,
-    "--yes",
-    "--force",
-    "--sensitive"
-  ];
-
-  try {
-    await execAsync([cli.command, ...args].join(" "), {
-      cwd: projectRoot,
-      shell: process.platform === "win32" ? "cmd.exe" : "/bin/sh",
-      env: subprocessEnv(),
-      maxBuffer: 10 * 1024 * 1024
-    });
-    return true;
-  } catch {
-    return false;
-  }
+  const result = await new NodeExecutor().run(
+    [cli.command, ...cli.baseArgs, "env", "add", key, environment, "--force", "--yes"],
+    { cwd: projectRoot, input: value, timeoutMs: 120_000 }
+  );
+  return result.success;
 }
 
 async function resolveRailwayCli(

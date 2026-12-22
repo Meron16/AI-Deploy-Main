@@ -2,6 +2,7 @@ import { exec, spawn } from "node:child_process";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import * as vscode from "vscode";
+import { quoteForTerminal } from "../core/exec";
 import { CommandResult, DeployLogger } from "../types";
 
 const execAsync = promisify(exec);
@@ -20,6 +21,7 @@ function buildSubprocessEnv(): NodeJS.ProcessEnv {
   }
   if (localAppData) {
     extraPaths.push(path.join(localAppData, "npm"));
+    extraPaths.push(path.join(localAppData, "Microsoft", "WinGet", "Links"));
   }
   if (programFiles) {
     extraPaths.push(path.join(programFiles, "nodejs"));
@@ -265,29 +267,13 @@ function mirrorChunkToTerminal(terminal: vscode.Terminal, chunk: string): void {
     if (!line.trim()) {
       continue;
     }
-    if (process.platform === "win32") {
-      terminal.sendText(`Write-Host "${escapePowerShell(line)}"`, true);
-    } else {
-      terminal.sendText(`echo "${line.replace(/"/g, '\\"')}"`, true);
-    }
+    terminal.sendText(process.platform === "win32" ? `Write-Host ${quoteForTerminal(line)}` : `printf '%s\\n' ${quoteForTerminal(line)}`, true);
   }
 }
 
 function printTerminalBanner(terminal: vscode.Terminal, commandLine: string): void {
-  if (process.platform === "win32") {
-    terminal.sendText(`Write-Host ""`, true);
-    terminal.sendText(`Write-Host "[AI Deploy] Running: ${escapePowerShell(commandLine)}" -ForegroundColor Cyan`, true);
-    terminal.sendText(`Write-Host ""`, true);
-    return;
-  }
-
-  terminal.sendText(`echo ""`, true);
-  terminal.sendText(`echo "[AI Deploy] Running: ${commandLine}"`, true);
-  terminal.sendText(`echo ""`, true);
-}
-
-function escapePowerShell(value: string): string {
-  return value.replace(/"/g, '`"').slice(0, 400);
+  const banner = quoteForTerminal(`[AI Deploy] Running: ${commandLine}`);
+  terminal.sendText(process.platform === "win32" ? `Write-Host ${banner} -ForegroundColor Cyan` : `printf '%s\\n' ${banner}`, true);
 }
 
 async function execCommand(

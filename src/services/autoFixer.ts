@@ -1,21 +1,20 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { inferStartScript } from "../repair/deterministic";
+import { planEdits, writeChanges } from "../repair/patch";
+import { readPackageJson } from "../repair/projectFacts";
 import { DetectionResult, DeployLogger } from "../types";
-import { createDockerfileContent } from "./dockerfileGenerator";
 import { runCommand } from "./commandRunner";
 import { syncDotenvForDeploy } from "./envSync";
 import { ensureRailwayPostgres } from "./railwayEnvHelper";
-import { verifyLocalDocker } from "./localDockerVerifier";
 import { DeploymentTarget } from "./deploymentStrategy";
 
 export type AutoFixKind =
   | "command"
-  | "dockerfile"
   | "package-json"
   | "env"
   | "env-sync"
-  | "railway-postgres"
-  | "local-docker";
+  | "railway-postgres";
 
 export interface AutoFixAction {
   kind: AutoFixKind;
@@ -38,34 +37,33 @@ export async function applyAutoFixActions(
     attempted = true;
 
     if (action.kind === "command" && action.command) {
-      if (!isSafeAutoFixCommand(action.command)) {
-        logger(`[AI Deploy] Skipped unsafe command: ${action.command}`);
+      const upgrade = parseUpgradeCommand(action.command);
+      const allowed = upgrade ? await isDeclaredDependency(projectRoot, upgrade.name) : isSafeAutoFixCommand(action.command);
+      if (!allowed) {
+        logger(`[AI Deploy] Skipped command that is not on the safe list: ${action.command.slice(0, 80)}`);
         continue;
       }
       await runCommand(projectRoot, action.command, logger, { optional: action.optional });
       continue;
     }
 
-    if (action.kind === "dockerfile") {
-      const dockerfile = await createDockerfileContent(detection, projectRoot);
-      await fs.writeFile(path.join(projectRoot, "Dockerfile"), dockerfile, "utf8");
-      logger("[AI Deploy] Regenerated Dockerfile");
-      continue;
-    }
-
     if (action.kind === "package-json") {
-      const patched = await ensureStartScript(projectRoot, detection);
-      if (patched) {
-        logger("[AI Deploy] Added or fixed start script in package.json");
+      // Only ADDS a missing start script, inferred from the project. Never overwrites an existing one.
+      const pkg = await readPackageJson(projectRoot);
+      if (pkg && !pkg.scripts?.start) {
+        const start = await inferStartScript(projectRoot, pkg);
+        if (start) {
+          const changes = await planEdits(projectRoot, [{ kind: "json-set", file: "package.json", path: ["scripts", "start"], value: start }]);
+          await writeChanges(projectRoot, changes);
+          logger(`[AI Deploy] Added missing start script: ${start}`);
+        }
       }
       continue;
     }
 
     if (action.kind === "env") {
-      const patched = await ensurePortEnvFile(projectRoot);
-      if (patched) {
-        logger("[AI Deploy] Ensured PORT in .env");
-      }
+      // The host provides PORT. Hard-coded ports are fixed in code by the repair engine; .env is never modified.
+      logger("[AI Deploy] PORT is provided by the host; .env is not modified.");
       continue;
     }
 
@@ -79,115 +77,50 @@ export async function applyAutoFixActions(
       await ensureRailwayPostgres(projectRoot, logger, options.workspaceRoot);
       continue;
     }
-
-    if (action.kind === "local-docker") {
-      await verifyLocalDocker(projectRoot, detection, logger);
-    }
   }
 
   return attempted;
 }
 
+/**
+ * A command may run only if it is a plain, whitespace-separated argv from a short allowlist.
+ * Any shell metacharacter (; & | < > $ ` quotes, parentheses, redirections, newlines) is
+ * refused outright, so text from logs, an LLM or a repository can never chain extra commands.
+ */
+const SAFE_COMMANDS: RegExp[] = [
+  /^npm (install|ci|rebuild|update)( --legacy-peer-deps)?$/,
+  /^npm run (build|prebuild|typecheck)$/,
+  /^npm audit fix$/,
+  /^(railway|railway\.cmd) (status|add --service|init --json|login|logout|whoami|service link [\w-]+)$/,
+  /^(vercel|npx -y vercel) (whoami|login|--version)$/,
+  /^render (login|whoami|--version)$/
+];
+
 export function isSafeAutoFixCommand(command: string): boolean {
-  const normalized = command.trim().toLowerCase();
-  const safePrefixes = [
-    "npm install",
-    "npm ci",
-    "npm update",
-    "npm audit fix",
-    "npm install --legacy-peer-deps",
-    "npm run build",
-    "npm rebuild",
-    "npx -y @railway/cli",
-    "railway ",
-    "railway.cmd ",
-    "railway add",
-    "npx -y vercel",
-    "vercel ",
-    "docker "
-  ];
-
-  const blockedFragments = ["&& rm ", "&& del ", "| rm ", "| del ", "sudo ", "curl ", "wget "];
-
-  if (blockedFragments.some((fragment) => normalized.includes(fragment))) {
+  const normalized = command.trim().replace(/\s+/g, " ");
+  if (/[;&|<>$`"'\\(){}\r\n\0]/.test(normalized)) {
     return false;
   }
-
-  return safePrefixes.some((prefix) => normalized.startsWith(prefix));
+  return SAFE_COMMANDS.some((pattern) => pattern.test(normalized));
 }
 
-async function ensureStartScript(projectRoot: string, detection: DetectionResult): Promise<boolean> {
-  const packageJsonPath = path.join(projectRoot, "package.json");
+/**
+ * `npm install <pkg>[@version]` suggested by a log or an LLM is accepted ONLY as an upgrade of a
+ * package this project already declares. New packages go through the repair engine's policy.
+ */
+export function parseUpgradeCommand(command: string): { name: string } | undefined {
+  const m = /^npm install (@?[a-z0-9][a-z0-9._/-]*?)(?:@[\^~]?\d[\w.-]*)?$/.exec(command.trim().replace(/\s+/g, " "));
+  return m ? { name: m[1] } : undefined;
+}
+
+async function isDeclaredDependency(projectRoot: string, name: string): Promise<boolean> {
   try {
-    const raw = await fs.readFile(packageJsonPath, "utf8");
-    const pkg = JSON.parse(raw) as { scripts?: Record<string, string> };
-    pkg.scripts = pkg.scripts ?? {};
-
-    const isNest = detection.framework.toLowerCase().includes("nestjs");
-    if (isNest && typeof pkg.scripts["start:prod"] === "string") {
-      if (pkg.scripts.start === pkg.scripts["start:prod"]) {
-        return false;
-      }
-      pkg.scripts.start = pkg.scripts["start:prod"];
-      await fs.writeFile(packageJsonPath, `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
-      return true;
-    }
-
-    if (typeof pkg.scripts.start === "string" && pkg.scripts.start.trim()) {
-      return false;
-    }
-
-    if (typeof pkg.scripts["start:prod"] === "string") {
-      pkg.scripts.start = pkg.scripts["start:prod"];
-    } else if (typeof pkg.scripts.dev === "string") {
-      pkg.scripts.start = pkg.scripts.dev.replace(/\s--watch\b/g, "");
-    } else if (typeof pkg.scripts.serve === "string") {
-      pkg.scripts.start = pkg.scripts.serve;
-    } else {
-      const candidates = [
-        "dist/main.js",
-        "index.js",
-        "server.js",
-        "dist/index.js",
-        "dist/server.js",
-        "src/index.js"
-      ];
-      for (const file of candidates) {
-        try {
-          await fs.access(path.join(projectRoot, file));
-          pkg.scripts.start = `node ${file.replace(/\\/g, "/")}`;
-          break;
-        } catch {
-          // try next
-        }
-      }
-      if (!pkg.scripts.start && typeof pkg.scripts.build === "string") {
-        pkg.scripts.start = isNest ? "node dist/main" : "npm run build && node dist/index.js";
-      }
-    }
-
-    if (!pkg.scripts.start) {
-      return false;
-    }
-
-    await fs.writeFile(packageJsonPath, `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
-    return true;
+    const pkg = JSON.parse(await fs.readFile(path.join(projectRoot, "package.json"), "utf8")) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    return name in (pkg.dependencies ?? {}) || name in (pkg.devDependencies ?? {});
   } catch {
     return false;
-  }
-}
-
-async function ensurePortEnvFile(projectRoot: string): Promise<boolean> {
-  const envPath = path.join(projectRoot, ".env");
-  try {
-    const existing = await fs.readFile(envPath, "utf8");
-    if (/^PORT=/m.test(existing)) {
-      return false;
-    }
-    await fs.writeFile(envPath, `${existing.trimEnd()}\nPORT=3000\n`, "utf8");
-    return true;
-  } catch {
-    await fs.writeFile(envPath, "PORT=3000\n", "utf8");
-    return true;
   }
 }

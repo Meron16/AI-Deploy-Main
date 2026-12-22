@@ -1,75 +1,46 @@
 import { DetectionResult } from "../types";
+import { ProviderId } from "../providers/types";
 
-export type DeploymentTarget = "railway" | "vercel" | "fly" | "tunnel";
+export type DeploymentTarget = ProviderId;
+
+export interface TargetChoice {
+  backend?: DeploymentTarget;
+  frontend?: DeploymentTarget;
+}
 
 export interface DeploymentStrategy {
   category: "frontend" | "backend" | "fullstack";
   primaryTarget: DeploymentTarget;
-  fallbackTarget?: DeploymentTarget;
   rationale: string;
 }
 
-export function buildDeploymentStrategy(detection: DetectionResult): DeploymentStrategy {
-  if (detection.projectType === "react" || detection.projectType === "vite") {
-    return {
-      category: "frontend",
-      primaryTarget: "vercel",
-      fallbackTarget: "fly",
-      rationale: `${detection.framework} frontend → Vercel (free).`
-    };
-  }
+export function buildDeploymentStrategy(detection: DetectionResult, choice: TargetChoice = {}): DeploymentStrategy {
+  const frontend = choice.frontend ?? "vercel";
+  const backend = choice.backend ?? "render";
 
-  if (detection.projectType === "next" || detection.projectType === "nuxt") {
-    return {
-      category: "frontend",
-      primaryTarget: "vercel",
-      fallbackTarget: "fly",
-      rationale: `${detection.framework} → Vercel (free) with Fly fallback.`
-    };
+  if (["react", "vite", "next", "nuxt"].includes(detection.projectType)) {
+    return { category: "frontend", primaryTarget: frontend, rationale: `${detection.framework} frontend → ${frontend}.` };
   }
-
   if (detection.projectType === "fullstack") {
-    return {
-      category: "fullstack",
-      primaryTarget: "fly",
-      fallbackTarget: "tunnel",
-      rationale: "Fullstack: backend on Fly.io if billing allows, otherwise a free Cloudflare tunnel. Frontend on Vercel."
-    };
+    return { category: "fullstack", primaryTarget: backend, rationale: `Fullstack: backend → ${backend}, frontend → ${frontend}.` };
   }
-
-  return {
-    category: "backend",
-    primaryTarget: "fly",
-    fallbackTarget: "tunnel",
-    rationale: "Backend tries Fly.io, then a free Cloudflare tunnel if Fly/Railway require a card."
-  };
+  return { category: "backend", primaryTarget: backend, rationale: `Backend → ${backend}.` };
 }
 
-export function collectDeployTargets(
-  detection: DetectionResult,
-  workspaceRoot: string
-): Array<{ root: string; target: DeploymentTarget; label: string }> {
+export interface DeployTarget {
+  root: string;
+  target: DeploymentTarget;
+  label: "backend" | "frontend" | "fullstack";
+}
+
+/** Backend always precedes frontend: the frontend needs the backend URL. */
+export function collectDeployTargets(detection: DetectionResult, workspaceRoot: string, choice: TargetChoice = {}): DeployTarget[] {
   if (detection.layout.kind === "monorepo" && detection.layout.backendRoot && detection.layout.frontendRoot) {
     return [
-      {
-        root: detection.layout.backendRoot,
-        target: "fly",
-        label: "backend"
-      },
-      {
-        root: detection.layout.frontendRoot,
-        target: "vercel",
-        label: "frontend"
-      }
+      { root: detection.layout.backendRoot, target: choice.backend ?? "render", label: "backend" },
+      { root: detection.layout.frontendRoot, target: choice.frontend ?? "vercel", label: "frontend" }
     ];
   }
-
-  const strategy = buildDeploymentStrategy(detection);
-  return [
-    {
-      root: workspaceRoot,
-      target: strategy.primaryTarget,
-      label: strategy.category
-    }
-  ];
+  const strategy = buildDeploymentStrategy(detection, choice);
+  return [{ root: workspaceRoot, target: strategy.primaryTarget, label: strategy.category === "frontend" ? "frontend" : strategy.category === "backend" ? "backend" : "fullstack" }];
 }

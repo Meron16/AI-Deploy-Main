@@ -1,3 +1,5 @@
 node_modules/
 dist/
 .DS_Store
+.ai-deploy-render.json
+.ai-deploy/

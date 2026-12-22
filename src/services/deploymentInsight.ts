@@ -12,7 +12,7 @@ export interface DeploymentInsight {
   actions: InsightAction[];
   autoFixActions: AutoFixAction[];
   shouldRetry: boolean;
-  fallbackTarget?: "railway" | "vercel" | "fly" | "tunnel";
+  fallbackTarget?: "railway" | "vercel" | "fly" | "render" | "tunnel";
 }
 
 export function analyzeDeploymentFailure(
@@ -34,14 +34,13 @@ export function analyzeDeploymentFailure(
     return {
       reason: "Fly.io requires a credit card to create apps.",
       summary:
-        "Fly free tier still asks for a card. AI Deploy will publish the backend with a free Cloudflare tunnel instead (no card). Keep using DATABASE_URL in .env.",
+        "Fly.io needs a payment method. AI Deploy will not add one or incur charges. Choose a free provider (e.g. Render) in settings, or add a card yourself and redeploy.",
       actions: [
         { label: "Open Fly billing (optional card)", command: "flyctl dashboard" },
         { label: "Test local build", command: "npm run build" }
       ],
-      autoFixActions: [{ kind: "package-json", label: "Ensure start script" }],
-      shouldRetry: true,
-      fallbackTarget: "tunnel"
+      autoFixActions: [],
+      shouldRetry: false
     };
   }
 
@@ -54,11 +53,37 @@ export function analyzeDeploymentFailure(
     return {
       reason: "Railway trial expired — paid plan required.",
       summary:
-        "Railway cannot host this app. AI Deploy will use a free Cloudflare tunnel for the backend (no card) and keep DATABASE_URL from .env.",
+        "Railway needs a paid plan. AI Deploy will not incur charges. Switch to a free provider (aiDeploy.backendProvider) or upgrade Railway yourself.",
       actions: [{ label: "Test local build", command: "npm run build" }],
-      autoFixActions: [{ kind: "package-json", label: "Ensure start script" }],
-      shouldRetry: true,
-      fallbackTarget: "tunnel"
+      autoFixActions: [],
+      shouldRetry: false
+    };
+  }
+
+  if (
+    output.includes("render is not logged in") ||
+    output.includes("render cli is not installed") ||
+    (output.includes("not logged in") && output.includes("render"))
+  ) {
+    return {
+      reason: "Render CLI is missing or not authenticated.",
+      summary: "Install the Render CLI (`winget install Render.CLI`), run `render login`, then deploy again.",
+      actions: [
+        { label: "Install Render CLI", command: "winget install Render.CLI" },
+        { label: "Log in to Render", command: "render login" }
+      ],
+      autoFixActions: [{ kind: "command", label: "Open Render login", command: "render login" }],
+      shouldRetry: false
+    };
+  }
+
+  if (output.includes("render deploys from github") || output.includes("git remote add origin")) {
+    return {
+      reason: "Render needs a GitHub repository.",
+      summary: "Push this app to GitHub and connect the repo in Render if it is private, then deploy again.",
+      actions: [{ label: "Check git remote", command: "git remote -v" }],
+      autoFixActions: [],
+      shouldRetry: false
     };
   }
 
@@ -165,7 +190,7 @@ export function analyzeDeploymentFailure(
   ) {
     return {
       reason: "NestJS build failed.",
-      summary: "Fix start script, rebuild, regenerate Dockerfile, then redeploy.",
+      summary: "Fix start script, rebuild, then redeploy.",
       actions: [
         { label: "Run npm install", command: "npm install" },
         { label: "Run npm run build", command: "npm run build" }
@@ -174,7 +199,6 @@ export function analyzeDeploymentFailure(
         { kind: "package-json", label: "Set start:prod as start script" },
         { kind: "command", label: "Install dependencies", command: "npm install" },
         { kind: "command", label: "Run local build", command: "npm run build" },
-        { kind: "dockerfile", label: "Regenerate NestJS Dockerfile" }
       ],
       shouldRetry: true
     };
@@ -196,7 +220,6 @@ export function analyzeDeploymentFailure(
       autoFixActions: [
         { kind: "command", label: "Install dependencies", command: "npm install" },
         { kind: "command", label: "Run local build", command: "npm run build" },
-        { kind: "dockerfile", label: "Regenerate Dockerfile" }
       ],
       shouldRetry: true
     };
@@ -223,21 +246,6 @@ export function analyzeDeploymentFailure(
       actions: [{ label: "Ensure PORT env", command: "echo PORT=3000>> .env" }],
       autoFixActions: [
         { kind: "env", label: "Set PORT in .env" },
-        { kind: "dockerfile", label: "Regenerate Dockerfile with PORT support" }
-      ],
-      shouldRetry: true
-    };
-  }
-
-  if (output.includes("docker") && (output.includes("failed to build") || output.includes("build error"))) {
-    return {
-      reason: "Docker build failed on the platform.",
-      summary: "Regenerate Dockerfile for this project type and redeploy.",
-      actions: [{ label: "Regenerate Dockerfile", command: "echo Regenerating Dockerfile..." }],
-      autoFixActions: [
-        { kind: "dockerfile", label: "Regenerate Dockerfile" },
-        { kind: "command", label: "Install dependencies", command: "npm install" },
-        { kind: "package-json", label: "Ensure production start script" }
       ],
       shouldRetry: true
     };
@@ -257,11 +265,10 @@ export function analyzeDeploymentFailure(
   if (output.includes("railway") && output.includes("timed out")) {
     return {
       reason: "Railway deployment timed out.",
-      summary: "Retry after installing dependencies and fixing Dockerfile.",
+      summary: "Retry after reinstalling dependencies.",
       actions: [{ label: "View Railway logs", command: "railway logs --build --latest --lines 200" }],
       autoFixActions: [
         { kind: "command", label: "Install dependencies", command: "npm install" },
-        { kind: "dockerfile", label: "Regenerate Dockerfile" }
       ],
       shouldRetry: true
     };
@@ -274,7 +281,6 @@ export function analyzeDeploymentFailure(
       actions: [{ label: "npm install --legacy-peer-deps", command: "npm install --legacy-peer-deps" }],
       autoFixActions: [
         { kind: "command", label: "Install with legacy peer deps", command: "npm install --legacy-peer-deps" },
-        { kind: "dockerfile", label: "Regenerate Dockerfile" }
       ],
       shouldRetry: true
     };
@@ -282,12 +288,11 @@ export function analyzeDeploymentFailure(
 
   if (output.includes("npm ci") && output.includes("error")) {
     return {
-      reason: "npm ci failed during container build.",
+      reason: "npm ci failed during the cloud build.",
       summary: "Sync lockfile locally with npm install, then redeploy.",
       actions: [{ label: "Run npm install", command: "npm install" }],
       autoFixActions: [
         { kind: "command", label: "Sync dependencies", command: "npm install" },
-        { kind: "dockerfile", label: "Regenerate Dockerfile" }
       ],
       shouldRetry: true
     };
@@ -350,7 +355,6 @@ export function analyzeDeploymentFailure(
       autoFixActions: [
         { kind: "command", label: "Install dependencies", command: "npm install" },
         { kind: "package-json", label: "Ensure start script" },
-        { kind: "dockerfile", label: "Regenerate Dockerfile" },
         { kind: "command", label: "Create Railway service", command: "railway add --service", optional: true }
       ],
       shouldRetry: true
@@ -364,7 +368,6 @@ export function analyzeDeploymentFailure(
     autoFixActions: [
       { kind: "command", label: "Install dependencies", command: "npm install" },
       { kind: "package-json", label: "Ensure start script" },
-      { kind: "dockerfile", label: "Regenerate Dockerfile" },
       { kind: "command", label: "Create Railway service", command: "railway add --service", optional: true }
     ],
     shouldRetry: true

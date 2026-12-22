@@ -1,8 +1,8 @@
 {
   "name": "ai-deploy",
   "displayName": "AI Deploy",
-  "description": "AI-powered deployment copilot for VS Code — deploy backend, frontend, and fullstack apps with self-healing.",
-  "version": "0.4.1",
+  "description": "AI-powered deployment engineer for VS Code: validates your project, autonomously repairs build and deploy errors with verified, reversible patches, and deploys backend/frontend/fullstack apps.",
+  "version": "0.6.0",
   "publisher": "ai-deploy",
   "engines": {
     "vscode": "^1.85.0"
@@ -12,7 +12,9 @@
   ],
   "activationEvents": [
     "onCommand:ai-deploy.deployProject",
-    "onCommand:ai-deploy.testLocal"
+    "onCommand:ai-deploy.validateProject",
+    "onCommand:ai-deploy.setApiKey",
+    "onCommand:ai-deploy.showMetrics"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -22,8 +24,16 @@
         "title": "AI Deploy Project"
       },
       {
-        "command": "ai-deploy.testLocal",
-        "title": "AI Deploy: Test Locally (Docker)"
+        "command": "ai-deploy.validateProject",
+        "title": "AI Deploy: Validate Project"
+      },
+      {
+        "command": "ai-deploy.setApiKey",
+        "title": "AI Deploy: Set AI API Key"
+      },
+      {
+        "command": "ai-deploy.showMetrics",
+        "title": "AI Deploy: Show Repair Metrics"
       }
     ],
     "configuration": {
@@ -34,47 +44,94 @@
           "default": 5,
           "minimum": 1,
           "maximum": 10,
-          "description": "Maximum deploy attempts with auto-fix between each retry."
+          "description": "Maximum repair attempts and deploy attempts. Every unsuccessful repair is rolled back."
         },
         "aiDeploy.useAiAnalysis": {
           "type": "boolean",
           "default": true,
-          "description": "Use AI to analyze deployment failures (requires API key for LLM; falls back to heuristics)."
+          "description": "Allow the AI model to propose source-level repairs when an API key is configured. Deterministic repairs (dependencies, Prisma, ports, scripts) work without one."
+        },
+        "aiDeploy.aiProvider": {
+          "type": "string",
+          "enum": [
+            "openai-compatible",
+            "anthropic"
+          ],
+          "default": "openai-compatible",
+          "description": "Which API format the repair model uses."
+        },
+        "aiDeploy.openAiBaseUrl": {
+          "type": "string",
+          "default": "",
+          "description": "API base URL. Empty uses the provider default (https://api.openai.com/v1 or https://api.anthropic.com). Use your own endpoint to keep code on infrastructure you control."
+        },
+        "aiDeploy.openAiModel": {
+          "type": "string",
+          "default": "",
+          "description": "Model name. Empty uses a provider default."
         },
         "aiDeploy.openAiApiKey": {
           "type": "string",
           "default": "",
-          "description": "OpenAI-compatible API key for LLM error analysis."
+          "markdownDeprecationMessage": "**Deprecated:** stored in plaintext. Run **AI Deploy: Set AI API Key** to use encrypted Secret Storage.",
+          "deprecationMessage": "Deprecated: use the command 'AI Deploy: Set AI API Key' (encrypted storage).",
+          "description": "Deprecated plaintext API key."
         },
-        "aiDeploy.openAiBaseUrl": {
-          "type": "string",
-          "default": "https://api.openai.com/v1",
-          "description": "OpenAI-compatible API base URL."
-        },
-        "aiDeploy.openAiModel": {
-          "type": "string",
-          "default": "gpt-4o-mini",
-          "description": "Model used for deployment failure analysis."
-        },
-        "aiDeploy.runLocalBuildFirst": {
+        "aiDeploy.verifyWithTests": {
           "type": "boolean",
-          "default": true,
-          "description": "Run npm run build locally before deploying to catch errors early."
+          "default": false,
+          "description": "Before changing source code, run the project's test script for a baseline; roll back any repair that makes passing tests fail. Off by default because test suites may need databases or be slow."
         },
-        "aiDeploy.autoRetryAfterFix": {
+        "aiDeploy.backendProvider": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "render",
+            "railway",
+            "fly"
+          ],
+          "default": "auto",
+          "description": "Backend host. 'auto' recommends one based on your project; an incompatible choice is reported, never silently replaced."
+        },
+        "aiDeploy.frontendProvider": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "vercel"
+          ],
+          "default": "auto",
+          "description": "Frontend host."
+        },
+        "aiDeploy.allowPaidProviders": {
           "type": "boolean",
-          "default": true,
-          "description": "Automatically run recovery fixes in the terminal and retry deploy without asking."
+          "default": false,
+          "description": "Allow recommending providers that require a payment method or paid plan. AI Deploy never adds payment details for you."
+        },
+        "aiDeploy.allowTunnelFallback": {
+          "type": "boolean",
+          "default": false,
+          "description": "If a cloud host is blocked by billing, expose the backend from THIS computer through a public tunnel. Demo only: it publishes your machine to the internet."
+        },
+        "aiDeploy.priceInputPerMillionTokens": {
+          "type": "number",
+          "default": 0,
+          "description": "Optional USD price per million input tokens, used only to estimate repair cost locally."
+        },
+        "aiDeploy.priceOutputPerMillionTokens": {
+          "type": "number",
+          "default": 0,
+          "description": "Optional USD price per million output tokens."
         }
       }
     }
   },
   "scripts": {
-    "build": "tsc -p .",
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsc -p .",
     "watch": "tsc -watch -p .",
-    "lint": "eslint src --ext ts",
-    "prepublish": "npm run build",
-    "package": "npm run build && npx --yes @vscode/vsce package --no-dependencies"
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "package": "npm run build && npx --yes @vscode/vsce package --no-dependencies",
+    "lint": "eslint src --ext ts"
   },
   "devDependencies": {
     "@types/node": "^20.11.30",
