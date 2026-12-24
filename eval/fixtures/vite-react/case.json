@@ -1,0 +1,12 @@
+{
+  "id": "vite-react",
+  "category": "frontend",
+  "description": "Vite+React layout: a component helper returns string where number is declared (TS2322).",
+  "verify": {
+    "kind": "tsc"
+  },
+  "protect": [
+    "vite.config.ts",
+    "index.html"
+  ]
+}

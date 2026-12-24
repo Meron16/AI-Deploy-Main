@@ -1,3 +1,4 @@
+import { LegacyCliProvider } from "../providers/legacyProviders";
 import { exec } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -8,6 +9,7 @@ import { runStreamingCommand, runCommand } from "./commandRunner";
 import { syncDotenvForDeploy } from "./envSync";
 import { deployWithFly } from "./flyDeployer";
 import { deployWithRender } from "./renderDeployer";
+import { deployWithRenderApi, hasRenderApiKey } from "./renderApiDeployer";
 import { deployWithTunnel } from "./tunnelDeployer";
 
 const execAsync = promisify(exec);
@@ -42,7 +44,9 @@ export async function deployWithTarget(
     return deployWithFly(projectRoot, logger, workspaceRoot);
   }
   if (target === "render") {
-    return deployWithRender(projectRoot, logger, workspaceRoot);
+    // Default: the Render CLI with your browser login (`render login`). Optional: a stored API key switches to the REST API
+    // (env values then never touch a command line).
+    return (await hasRenderApiKey()) ? deployWithRenderApi(projectRoot, logger, workspaceRoot) : deployWithRender(projectRoot, logger, workspaceRoot);
   }
   if (target === "tunnel") {
     return deployWithTunnel(projectRoot, logger, workspaceRoot);
@@ -645,4 +649,13 @@ async function runVercelDeploy(
     success: result.success,
     output: `[AI Deploy] Using CLI: ${cli.label}\n${result.output}`
   };
+}
+
+/**
+ * Providers behind the common DeployProvider contract. Vercel/Fly/Railway are the unchanged CLI
+ * deployers wrapped by LegacyCliProvider; Render uses the CLI login by default, or the REST API provider when an optional key is stored.
+ */
+export function legacyProvider(id: "vercel" | "fly" | "railway"): LegacyCliProvider {
+  const run = id === "vercel" ? deployWithVercel : id === "fly" ? deployWithFly : deployWithRailway;
+  return new LegacyCliProvider(id, run);
 }

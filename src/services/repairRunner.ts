@@ -56,6 +56,7 @@ export async function createRepairFunction(deps: RepairRunnerDeps): Promise<(roo
       envKeys: Object.keys(vars),
       maxAttempts: settings.maxRetries,
       testMode: settings.verifyWithTests ? "regression" : "off",
+      runtimeSmoke: true,
       metrics: new MetricsStore(root, price),
       onPhase: deps.onPhase,
       isCancelled: deps.isCancelled,

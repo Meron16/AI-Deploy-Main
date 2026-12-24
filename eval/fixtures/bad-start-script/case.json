@@ -1,0 +1,12 @@
+{
+  "id": "bad-start-script",
+  "category": "config",
+  "description": "start script points at a file that does not exist (index.js); the server lives in server.js.",
+  "verify": {
+    "kind": "smoke"
+  },
+  "seedOutput": "npm ERR! Missing script: \"start\"\nError: Cannot find module '/app/index.js'",
+  "protect": [
+    "server.js"
+  ]
+}

@@ -14,7 +14,7 @@ import { MetricsStore } from "./repair/metrics";
 import { RepairReport } from "./repair/repairEngine";
 import { RepairPhase } from "./repair/types";
 import { SECRET_KEY, getAiDeployConfig } from "./services/config";
-import { getOrCreateDeployTerminal } from "./services/commandRunner";
+import { getOrCreateDeployTerminal, setTerminalRedactor } from "./services/commandRunner";
 import { prepareForDeployment } from "./services/deploymentPreparation";
 import { TargetChoice } from "./services/deploymentStrategy";
 import { loadProjectEnvVars } from "./services/envLoader";
@@ -22,12 +22,14 @@ import { syncEnvToVercel } from "./services/envSync";
 import { detectProjectType } from "./services/projectDetector";
 import { runDeployPreflight } from "./services/preflightChecker";
 import { PHASE_LABEL, createRepairFunction } from "./services/repairRunner";
+import { RENDER_SECRET_KEY, setRenderApiKeyGetter } from "./services/renderApiDeployer";
 import { deployWithSelfHealing } from "./services/selfHealingDeployer";
 import { finishDeployStatus, startDeployStatus, updateDeployStatus } from "./services/deployStatus";
 import { validateProject } from "./services/validation";
 import { DetectionResult } from "./types";
+import { Dashboard, recordDeploy } from "./ui/dashboard";
 
-const VERSION = "0.6.0";
+const VERSION = "0.6.1";
 
 export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel("AI Deploy");
@@ -46,6 +48,7 @@ export function activate(context: vscode.ExtensionContext): void {
     for (const root of new Set([workspaceRoot, ...roots])) {
       redactor.addEnv((await loadProjectEnvVars(root)).vars);
     }
+    setTerminalRedactor(redactor);
     return redactor;
   };
 
@@ -179,6 +182,7 @@ ${files.join("\n")}\n\nOnly these files are committed; your other changes are un
           }
           lines.forEach((l) => logger(`[AI Deploy] ${l}`));
           finishDeployStatus(healthyAll, healthyAll ? "Deployed" : "Deployed, not responding");
+          await recordDeploy(context, { at: new Date().toLocaleString(), ok: healthyAll, lines });
           const primary = [...result.outcomes].reverse().find((o) => o.url)?.url;
           const open = "Open app";
           const message = `${healthyAll ? "Deployment verified" : "Deployed, but a URL is not responding yet"}:\n${lines.join("\n")}`;
@@ -233,6 +237,14 @@ ${files.join("\n")}\n\nOnly these files are committed; your other changes are un
     });
   });
 
+  const dashboard = vscode.commands.registerCommand("ai-deploy.openDashboard", () => Dashboard.show(context));
+  const barItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
+  barItem.text = "$(rocket) AI Deploy";
+  barItem.tooltip = "Open the AI Deploy dashboard";
+  barItem.command = "ai-deploy.openDashboard";
+  barItem.show();
+  context.subscriptions.push(barItem);
+
   const setKey = vscode.commands.registerCommand("ai-deploy.setApiKey", async () => {
     const key = await vscode.window.showInputBox({ title: "AI Deploy: AI API key", prompt: "Stored encrypted in VS Code Secret Storage — never in settings.json or your repository.", password: true, ignoreFocusOut: true });
     if (key === undefined) {
@@ -247,6 +259,21 @@ ${files.join("\n")}\n\nOnly these files are committed; your other changes are un
     }
   });
 
+  setRenderApiKeyGetter(async () => context.secrets.get(RENDER_SECRET_KEY));
+  const setRenderKey = vscode.commands.registerCommand("ai-deploy.setRenderApiKey", async () => {
+    const key = await vscode.window.showInputBox({ title: "AI Deploy: Render API key", prompt: "Stored encrypted in VS Code Secret Storage — never in settings.json, your repository or a terminal. Leave empty to remove.", password: true, ignoreFocusOut: true });
+    if (key === undefined) {
+      return;
+    }
+    if (key.trim()) {
+      await context.secrets.store(RENDER_SECRET_KEY, key.trim());
+      void vscode.window.showInformationMessage("AI Deploy: Render API key saved securely.");
+    } else {
+      await context.secrets.delete(RENDER_SECRET_KEY);
+      void vscode.window.showInformationMessage("AI Deploy: Render API key removed.");
+    }
+  });
+
   const metrics = vscode.commands.registerCommand("ai-deploy.showMetrics", async () => {
     const root = workspace();
     if (!root) {
@@ -258,7 +285,7 @@ ${files.join("\n")}\n\nOnly these files are committed; your other changes are un
     output.appendLine(`[AI Deploy] Local repair metrics (${s.sessions} session(s)): success ${pct(s.repairSuccessRate)}, failure ${pct(s.repairFailureRate)}, regression ${pct(s.regressionRate)}, avg repair ${s.avgRepairSeconds === null ? "n/a" : `${s.avgRepairSeconds.toFixed(0)}s`}, tokens ${s.totalTokens}.`);
   });
 
-  context.subscriptions.push(deploy, validate, setKey, metrics);
+  context.subscriptions.push(dashboard, deploy, validate, setKey, setRenderKey, metrics);
 }
 
 export function deactivate(): void {

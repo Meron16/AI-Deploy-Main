@@ -34,6 +34,8 @@ export interface RepairOptions {
   limits?: ReviewLimits;
   isCancelled?: () => boolean;
   buildTimeoutMs?: number;
+  /** Start the built app on a free port (sanitized env) to verify port/start-script repairs. */
+  runtimeSmoke?: boolean;
 }
 
 export interface AttemptRecord {
@@ -204,7 +206,7 @@ export async function runRepair(options: RepairOptions): Promise<RepairReport> {
     // Seed diagnostics from the cloud that the local build cannot show are re-checked statically.
     const unresolvedSeed: Diagnostic[] = [];
     for (const d of seedDiags) {
-      if (current.diags.some((c) => c.id === d.id) || !(await staticCheck(d, root)) || d.category === "missing-env" || d.blocker) {
+      if (current.diags.some((c) => c.id === d.id) || !(await staticCheck(d, root, { smoke: options.runtimeSmoke })) || d.category === "missing-env" || d.blocker) {
         unresolvedSeed.push(d);
       }
     }
@@ -401,7 +403,7 @@ export async function runRepair(options: RepairOptions): Promise<RepairReport> {
 
     let resolvedTargets = 0;
     for (const d of active.filter((a) => targetIds.has(a.id))) {
-      if (!afterIds.has(d.id) && (await staticCheck(d, root))) {
+      if (!afterIds.has(d.id) && (await staticCheck(d, root, { smoke: options.runtimeSmoke }))) {
         resolvedTargets += 1;
       }
     }
@@ -452,7 +454,7 @@ export async function runRepair(options: RepairOptions): Promise<RepairReport> {
 
   const final = await verify();
   const remaining = mergeDiags(final.diags, seedDiags);
-  if (final.ok && (await Promise.all(seedDiags.map((d) => staticCheck(d, root)))).every(Boolean)) {
+  if (final.ok && (await Promise.all(seedDiags.map((d) => staticCheck(d, root, { smoke: options.runtimeSmoke })))).every(Boolean)) {
     return finish("repaired", [], [], "Build verified after repair.");
   }
   const { blocked } = triage(remaining);

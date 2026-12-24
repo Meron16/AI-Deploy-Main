@@ -1,0 +1,11 @@
+{
+  "id": "express-api",
+  "category": "backend",
+  "description": "Express: import path has a typo (./routes/user vs routes/users.ts) \u2014 TS2307.",
+  "verify": {
+    "kind": "tsc"
+  },
+  "protect": [
+    "src/routes/users.ts"
+  ]
+}

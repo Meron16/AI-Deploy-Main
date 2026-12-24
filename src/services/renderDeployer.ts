@@ -1,7 +1,8 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 import { CommandResult, DeployLogger } from "../types";
-import { runCommand } from "./commandRunner";
+import { runCommand, runSecretCommand } from "./commandRunner";
+import { ENV_KEY_RE } from "../core/envPolicy";
 import { loadProjectEnvVars } from "./envLoader";
 
 interface RenderServiceRecord {
@@ -104,29 +105,35 @@ export async function deployWithRender(
       };
     }
 
-    const envFlags = buildEnvFlags(vars);
-    const parts = [
-      "render services create",
-      `--name ${serviceName}`,
-      "--type web_service",
-      `--repo ${repoUrl}`,
-      `--branch ${branch}`,
-      "--runtime node",
-      `--build-command ${psQuote(buildCommand)}`,
-      `--start-command ${psQuote(startCommand)}`,
-      "--plan free",
-      "-o json",
+    const secretPairs = envPairs(vars);
+    const args = [
+      "render", "services", "create",
+      "--name", serviceName,
+      "--type", "web_service",
+      "--repo", repoUrl,
+      "--branch", branch,
+      "--runtime", "node",
+      "--build-command", buildCommand,
+      "--start-command", startCommand,
+      "--plan", "free",
+      "-o", "json",
       "--confirm"
     ];
     if (rootDir) {
-      parts.push(`--root-directory ${psQuote(rootDir)}`);
+      args.push("--root-directory", rootDir);
     }
-    parts.push(...envFlags);
+    for (const pair of secretPairs) {
+      args.push("--env-var", pair);
+    }
 
-    logger(`[AI Deploy] Creating Render web service "${serviceName}" (free plan)`);
-    const created = await runCommand(projectRoot, parts.join(" "), logger, {
-      timeoutMs: 15 * 60 * 1000
-    });
+    logger(`[AI Deploy] Creating Render web service "${serviceName}" (free plan, ${secretPairs.length} env var(s); values hidden)`);
+    const created = await runSecretCommand(
+      projectRoot,
+      args,
+      secretPairs.map((pair) => pair.slice(pair.indexOf("=") + 1)),
+      logger,
+      { timeoutMs: 15 * 60 * 1000, label: `render services create --name ${serviceName} … (${secretPairs.length} env vars hidden)` }
+    );
     if (!created.success) {
       return created;
     }
@@ -265,19 +272,24 @@ async function syncEnvVars(
   }
   logger(`[AI Deploy] Syncing ${entries.length} .env variable(s) to Render`);
   for (const [key, value] of entries) {
-    await runCommand(
+    if (!ENV_KEY_RE.test(key)) {
+      logger("[AI Deploy] Skipping a variable with an invalid name.");
+      continue;
+    }
+    await runSecretCommand(
       cwd,
-      `render env-vars set ${psQuote(`${key}=${value}`)} --service ${serviceId} --confirm`,
+      ["render", "env-vars", "set", `${key}=${value}`, "--service", serviceId, "--confirm"],
+      [value],
       logger,
-      { optional: true }
+      { timeoutMs: 120_000, label: `render env-vars set ${key}=*** --service ${serviceId}` }
     );
   }
 }
 
-function buildEnvFlags(env: Record<string, string>): string[] {
+function envPairs(env: Record<string, string>): string[] {
   return Object.entries(env)
-    .filter(([key, value]) => shouldSyncEnvKey(key) && value.trim())
-    .map(([key, value]) => `--env-var ${psQuote(`${key}=${value}`)}`);
+    .filter(([key, value]) => ENV_KEY_RE.test(key) && shouldSyncEnvKey(key) && value.trim())
+    .map(([key, value]) => `${key}=${value}`);
 }
 
 function shouldSyncEnvKey(key: string): boolean {
@@ -375,8 +387,4 @@ function sanitizeName(name: string): string {
       .replace(/^-|-$/g, "")
       .slice(0, 40) || "ai-deploy-api"
   );
-}
-
-function psQuote(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
 }

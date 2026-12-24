@@ -1,0 +1,7 @@
+{
+  "name": "env-fixture",
+  "scripts": {
+    "build": "node -e \"process.exit(0)\"",
+    "start": "node src/auth.js"
+  }
+}

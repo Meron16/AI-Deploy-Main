@@ -5,3 +5,7 @@ tsconfig.json
 dist/test/**
 **/*.map
 .ai-deploy/**
+eval/**
+docs/EVAL-REPORT.md
+*.vsix
+site/**

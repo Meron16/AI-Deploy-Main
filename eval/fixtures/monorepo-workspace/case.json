@@ -1,0 +1,14 @@
+{
+  "id": "monorepo-workspace",
+  "category": "monorepo",
+  "description": "npm-workspaces repo (apps/orders, apps/storefront, packages/shared); a type error in the API service root.",
+  "verify": {
+    "kind": "tsc",
+    "cwd": "apps/orders"
+  },
+  "root": "apps/orders",
+  "protect": [
+    "packages/shared/index.ts",
+    "apps/storefront/src/App.ts"
+  ]
+}

@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { resolveWorkspaces } from "../analysis/workspaces";
 import { DetectionResult, ProjectLayout } from "../types";
 
 interface PackageJsonLike {
@@ -150,6 +151,12 @@ async function detectLayout(workspaceRoot: string): Promise<ProjectLayout> {
 
   if (backendRoot && frontendRoot && backendRoot !== frontendRoot) {
     return { kind: "monorepo", backendRoot, frontendRoot };
+  }
+
+  // Not found by folder name: resolve npm/pnpm/yarn workspaces and classify each package.
+  const ws = await resolveWorkspaces(workspaceRoot).catch(() => undefined);
+  if (ws?.backend && ws.frontend && ws.backend.dir !== ws.frontend.dir) {
+    return { kind: "monorepo", backendRoot: ws.backend.dir, frontendRoot: ws.frontend.dir };
   }
 
   return { kind: "single" };

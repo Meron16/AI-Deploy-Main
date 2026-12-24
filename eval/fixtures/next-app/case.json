@@ -1,0 +1,11 @@
+{
+  "id": "next-app",
+  "category": "frontend",
+  "description": "Next.js layout: page reads a property that the data type does not declare (TS2339).",
+  "verify": {
+    "kind": "tsc"
+  },
+  "protect": [
+    "next.config.js"
+  ]
+}

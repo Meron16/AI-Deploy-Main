@@ -1,0 +1,13 @@
+{
+  "id": "prisma-client",
+  "category": "database",
+  "description": "Prisma client was never generated on the host (seeded with the real runtime error text).",
+  "verify": {
+    "kind": "static",
+    "check": "prisma-generate"
+  },
+  "seedOutput": "Error: @prisma/client did not initialize yet. Please run \"prisma generate\" and try importing it again.\n    at new PrismaClient (node_modules/.prisma/client/default.js:43:11)",
+  "protect": [
+    "prisma/schema.prisma"
+  ]
+}

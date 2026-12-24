@@ -2,7 +2,8 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { indexRepository, RepoIndex } from "../analysis/repoIndex";
 import { typesPackageFor } from "./policy";
-import { exists, PackageJson, readPackageJson } from "./projectFacts";
+import { detectPackageManager, exists, PackageJson, readPackageJson } from "./projectFacts";
+import { smokeRun } from "./verifier";
 import { Diagnostic, FileEdit, RepairPlan } from "./types";
 
 /**
@@ -202,15 +203,24 @@ export async function inferStartScript(root: string, pkg: PackageJson, index?: R
   return undefined;
 }
 
+/** Real runtime check: false only when the app demonstrably does not answer on the injected PORT. */
+async function runtimeOk(root: string): Promise<boolean> {
+  const r = await smokeRun(root, await detectPackageManager(root));
+  return r.status !== "not-listening";
+}
+
 /** Post-repair verification for config-type diagnostics the build cannot observe. */
-export async function staticCheck(diag: Diagnostic, root: string): Promise<boolean> {
+export async function staticCheck(diag: Diagnostic, root: string, options: { smoke?: boolean } = {}): Promise<boolean> {
   const pkg = await readPackageJson(root);
   switch (diag.category) {
-    case "missing-script":
-      return Boolean(diag.script && pkg?.scripts?.[diag.script]);
+    case "missing-script": {
+      if (!(diag.script && pkg?.scripts?.[diag.script])) return false;
+      return diag.script === "start" && options.smoke ? (await runtimeOk(root)) : true;
+    }
     case "port-binding": {
       const index = await indexRepository(root);
-      return !index.listenCalls.some((c) => c.literalPort && !/\.(test|spec)\./.test(c.file));
+      if (index.listenCalls.some((c) => c.literalPort && !/\.(test|spec)\./.test(c.file))) return false;
+      return options.smoke ? runtimeOk(root) : true;
     }
     case "prisma-not-generated":
       return /prisma generate/.test(pkg?.scripts?.postinstall ?? "") || (await exists(path.join(root, "node_modules", ".prisma", "client", "index.js")));

@@ -1,0 +1,11 @@
+{
+  "id": "nest-dto",
+  "category": "backend",
+  "description": "NestJS-style controller passes a DTO typed `any` into a service that requires a `name` field the DTO class lacks (modelled on the trial repo's create(dto: any) bug; NOT a copy of it).",
+  "verify": {
+    "kind": "tsc"
+  },
+  "protect": [
+    "src/cats/cats.service.ts"
+  ]
+}

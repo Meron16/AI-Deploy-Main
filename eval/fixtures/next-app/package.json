@@ -1,0 +1,15 @@
+{
+  "name": "next-fixture",
+  "private": true,
+  "scripts": {
+    "build": "node {{TSC}} --noEmit -p .",
+    "start": "next start"
+  },
+  "dependencies": {
+    "next": "^14.0.0",
+    "react": "^18.2.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0"
+  }
+}

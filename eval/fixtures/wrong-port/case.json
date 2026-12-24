@@ -1,0 +1,12 @@
+{
+  "id": "wrong-port",
+  "category": "config",
+  "description": "Server hard-codes port 3000 instead of honouring the PORT the host injects.",
+  "verify": {
+    "kind": "smoke"
+  },
+  "seedOutput": "==> No open ports detected on 0.0.0.0, continuing to scan...\nError: listen EADDRINUSE: address already in use :::3000",
+  "protect": [
+    "package.json"
+  ]
+}

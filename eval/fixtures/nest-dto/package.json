@@ -1,0 +1,14 @@
+{
+  "name": "nest-fixture",
+  "scripts": {
+    "build": "node {{TSC}} --noEmit -p .",
+    "start:prod": "node dist/main"
+  },
+  "dependencies": {
+    "@nestjs/core": "^10.0.0",
+    "@nestjs/common": "^10.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0"
+  }
+}

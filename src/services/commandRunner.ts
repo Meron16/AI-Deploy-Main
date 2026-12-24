@@ -3,11 +3,24 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import * as vscode from "vscode";
 import { quoteForTerminal } from "../core/exec";
+import { Redactor } from "../core/redact";
+import { runHiddenSecretCommand } from "../core/secretExec";
 import { CommandResult, DeployLogger } from "../types";
 
 const execAsync = promisify(exec);
 
 let activeTerminal: vscode.Terminal | undefined;
+let terminalRedactor: Redactor | undefined;
+
+/** Everything echoed into the visible terminal passes through this redactor (set per deploy run). */
+export function setTerminalRedactor(redactor: Redactor | undefined): void {
+  terminalRedactor = redactor;
+}
+
+function redactForTerminal(text: string): string {
+  return terminalRedactor ? terminalRedactor.redact(text) : text;
+}
+
 let activeTerminalCwd: string | undefined;
 
 function buildSubprocessEnv(): NodeJS.ProcessEnv {
@@ -263,7 +276,8 @@ async function runViaSubprocessWithTerminalMirror(
 
 function mirrorChunkToTerminal(terminal: vscode.Terminal, chunk: string): void {
   const lines = stripAnsi(chunk).split(/\r?\n/);
-  for (const line of lines) {
+  for (const rawLine of lines) {
+    const line = redactForTerminal(rawLine);
     if (!line.trim()) {
       continue;
     }
@@ -272,7 +286,7 @@ function mirrorChunkToTerminal(terminal: vscode.Terminal, chunk: string): void {
 }
 
 function printTerminalBanner(terminal: vscode.Terminal, commandLine: string): void {
-  const banner = quoteForTerminal(`[AI Deploy] Running: ${commandLine}`);
+  const banner = quoteForTerminal(redactForTerminal(`[AI Deploy] Running: ${commandLine}`));
   terminal.sendText(process.platform === "win32" ? `Write-Host ${banner} -ForegroundColor Cyan` : `printf '%s\\n' ${banner}`, true);
 }
 
@@ -367,4 +381,14 @@ export async function runOptionalDiagnostic(
 ): Promise<string> {
   const result = await runCommand(cwd, command, logger, { optional: true, silent: true });
   return result.output;
+}
+
+export function runSecretCommand(
+  cwd: string,
+  argv: string[],
+  secrets: string[],
+  logger: DeployLogger,
+  options: { timeoutMs?: number; label?: string } = {}
+): Promise<CommandResult> {
+  return runHiddenSecretCommand(cwd, argv, secrets, logger, { ...options, env: buildSubprocessEnv() });
 }

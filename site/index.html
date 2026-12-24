@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Deploy — an AI deployment engineer inside VS Code</title>
+<meta name="description" content="Validate, self-heal and deploy backend, frontend or fullstack apps from VS Code. Every automated fix is verified and reversible.">
+<style>
+:root{--bg:#0b0d12;--fg:#e8eaf0;--mut:#9aa3b5;--acc:#7c9cff;--card:#141824;--line:#232a3b}
+*{box-sizing:border-box}body{margin:0;font:16px/1.6 system-ui,Segoe UI,sans-serif;background:var(--bg);color:var(--fg)}
+.w{max-width:900px;margin:0 auto;padding:0 24px}header{padding:72px 0 40px}
+h1{font-size:2.6rem;line-height:1.15;margin:0 0 16px}h2{margin:48px 0 12px;font-size:1.5rem}
+p.lead{font-size:1.2rem;color:var(--mut);max-width:680px}a{color:var(--acc)}
+.btn{display:inline-block;background:var(--acc);color:#0b0d12;padding:10px 20px;border-radius:6px;font-weight:600;text-decoration:none;margin:8px 8px 0 0}
+.btn.s{background:transparent;color:var(--fg);border:1px solid var(--line)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px}.card h3{margin:0 0 6px;font-size:1.05rem}
+.card p{margin:0;color:var(--mut);font-size:.95rem}pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;overflow:auto}
+table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid var(--line);padding:8px;text-align:left}footer{padding:48px 0;color:var(--mut)}
+.tag{font-size:.8rem;border:1px solid var(--line);border-radius:99px;padding:2px 10px;color:var(--mut)}
+</style></head><body><div class="w">
+<header>
+<h1>An AI deployment engineer that lives in VS Code.</h1>
+<p class="lead">Deploying a full-stack app means fighting build errors, wrong ports, missing env vars and provider quirks. AI Deploy diagnoses the failure, proposes a fix, <b>verifies it with your real build</b>, and rolls it back if it doesn't hold — then deploys and checks the live URL answers.</p>
+<a class="btn" href="https://github.com/Meron16/AI-Deploy-Main">View source &amp; install</a>
+<a class="btn s" href="https://github.com/Meron16/AI-Deploy-Main/blob/main/docs/ARCHITECTURE.md">Architecture &amp; honest status</a>
+</header>
+
+<h2>How it works</h2>
+<div class="grid">
+<div class="card"><h3>1. Understand</h3><p>Indexes the repo, detects backend / frontend / fullstack, resolves npm, pnpm and yarn workspaces, and recommends a host.</p></div>
+<div class="card"><h3>2. Repair safely</h3><p>Classify error → plan → safety review → checkpoint → apply → verify with the real build → accept or roll back. Secrets are never sent to a model.</p></div>
+<div class="card"><h3>3. Prove it runs</h3><p>Starts the built app on a free port with a clean environment and probes it, so port and start-script fixes are verified by running them.</p></div>
+<div class="card"><h3>4. Deploy &amp; check</h3><p>Backend first, frontend wired to its URL, then an HTTP probe of every live URL before reporting success.</p></div>
+</div>
+
+<h2>Honest status</h2>
+<table>
+<tr><th>Area</th><th>State</th></tr>
+<tr><td>Repair engine, rollback, safety gates, repo index, workspace resolution, env policy, runtime smoke check</td><td>Built and covered by 90 automated tests</td></tr>
+<tr><td>Render (CLI login, or optional REST API key)</td><td><span class="tag">experimental</span> REST path tested against a mock server</td></tr>
+<tr><td>Vercel, Railway, Fly.io</td><td><span class="tag">experimental</span></td></tr>
+<tr><td>Live-LLM repair rate</td><td><span class="tag">not yet measured</span> an eval harness with 9 fixtures is included; no-model baseline published</td></tr>
+</table>
+<p style="color:var(--mut)">We mark a provider “verified” only after a real deployment is probed over HTTP. We would rather show you the gaps than hide them.</p>
+
+<h2>Install</h2>
+<pre>git clone https://github.com/Meron16/AI-Deploy-Main
+cd AI-Deploy-Main
+npm install
+npm run package          # builds ai-deploy-0.6.0.vsix
+code --install-extension ai-deploy-0.6.0.vsix</pre>
+<p>Then open a project and run <b>AI Deploy: Open Dashboard</b> from the command palette (or click the rocket in the status bar).</p>
+
+<footer>AI Deploy · built with VS Code's extension API · <a href="https://github.com/Meron16/AI-Deploy-Main">GitHub</a></footer>
+</div></body></html>

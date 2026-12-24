@@ -1,0 +1,13 @@
+{
+  "name": "@acme/orders",
+  "scripts": {
+    "build": "node {{TSC}} --noEmit -p .",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "express": "^4.19.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0"
+  }
+}

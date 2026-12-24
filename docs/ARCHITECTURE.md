@@ -1,6 +1,6 @@
 # AI Deploy — architecture, assessment and roadmap
 
-Status as of v0.6.0. Statements here are limited to what is implemented and tested in this repository.
+Status as of v0.6.0 + the 2026-12-22 work below (90 tests). Statements here are limited to what is implemented and tested in this repository.
 
 ## 1. Architecture
 
@@ -43,15 +43,18 @@ The engine is provider-independent: it takes a `CommandExecutor` and an optional
 | AI source repair with checkpoint/verify/rollback | **Done, model untested live** | real-`tsc` tests with a *scripted* model; no live LLM call has been made |
 | Safety review gate / rollback / history / bounded retries | **Done** | `safety.test.ts`, `engine.test.ts` |
 | Repo indexing + context retrieval | **Done (JS/TS)** | import graph, dependents, env usage; alias support limited to `@/`, `~/` |
-| Provider abstraction + recommendation | **Catalog + recommender done**; deployers are still the legacy CLI wrappers behind it | `env-providers.test.ts` |
-| Providers: Render, Railway, Fly, Vercel | **Experimental — never run against a real account here** | mocked orchestration tests only |
+| Provider abstraction + recommendation | **Done**: `DeployProvider` interface (`providers/types.ts`); Render implements it natively, Vercel/Fly/Railway are unchanged CLI deployers wrapped by `LegacyCliProvider` | `provider-contract.test.ts`, `env-providers.test.ts` |
+| Render REST API deployer | **Done against a mock server; never run against real Render.** create/update, per-key env PUT, trigger deploy, poll, URL, redacted build logs; key in SecretStorage (`AI Deploy: Set Render API Key`); 401/429-retry/5xx/timeout/build-failed covered; asserts no env value or key in logs, argv or URLs | `render-api.test.ts` |
+| Providers: Render, Railway, Fly, Vercel | **Experimental — never run against a real account in this repo.** No catalog entry is `verified`; flipping one requires a real deployment probed over HTTP, a date in `providers/catalog.ts` and evidence here | mocked tests only |
 | Providers: Netlify, Cloudflare Pages, Cloud Run, Elastic Beanstalk | **Not implemented** (deliberately not listed) | — |
 | Fullstack orchestration order, URL wiring, post-deploy health check | **Done** (mocked deployers; health check tested against a real local server) | `orchestration.test.ts`, `health.test.ts` |
 | Env management (separation, redaction, no frontend secret leak, stdin transport) | **Done for Vercel/Fly/Railway sync paths** | `env-providers.test.ts` |
 | Validate Project | **Done** | `validation.test.ts` |
 | No Docker | **Done** (all Docker code and the Docker command removed) | `grep -ri docker src` |
 | Metrics (success/failure/regression/time/tokens/cost) | **Recorded locally**; cost needs user-supplied token prices | `metrics.ts` |
-| Monorepo support | **Partial**: `backend|server|api|apps/*` + `frontend|client|web|apps/*` by name; npm workspaces not parsed | — |
+| Monorepo support | **Done**: npm/yarn `workspaces`, `pnpm-workspace.yaml` (with `!` negation), lerna; turbo/nx detected; each package classified with `classifyService`; backend/frontend picked from evidence, not folder names; detector falls back to it; the repo index records sibling-workspace imports | `workspaces.test.ts` |
+| Runtime smoke verification | **Done**: `smokeRun` starts the app on a free port with a sanitized env (no inherited secrets), probes it, kills the tree; DB/secret crashes are "inconclusive", not blamed on the code; the engine uses it to verify port and start-script repairs | `smoke.test.ts` (incl. a real port repair verified by running the app) |
+| Live-model eval harness | **Harness + 9 fixtures done; live-model numbers NOT measured** (no credits, no local/free endpoint available). Deterministic baseline committed | `docs/EVAL-REPORT.md`, `eval-harness.test.ts` |
 | Disposable-repo E2E on real cloud accounts | **Not done — needs credentials** | — |
 
 ## 3. Security assessment
@@ -70,7 +73,7 @@ Fixed in this version (each was reproduced before fixing):
 
 Known remaining risks:
 
-* `commandRunner.runCommand` (used for provider CLIs) still takes a command *string* and runs it in the VS Code terminal. Inputs to it are now validated or static, but the terminal echoes the command line; the Render deployer still passes env values as `--env-var` arguments (visible in the terminal and process list). Moving Render to its REST API with the key in Secret Storage is on the roadmap.
+* **Secrets and the terminal.** Vercel, Railway and Fly send env values on stdin (never on a command line). The default Render path (CLI, `render login`) passes `KEY=value` pairs through `runSecretCommand` (`core/secretExec.ts`): argv only, no shell, never typed into the visible terminal or shell history, and every logged line is redacted. Residual exposure: the value is in that one child process's argv while it runs (the Render CLI offers no stdin form). Storing a Render API key switches to the REST path, where values only appear in HTTPS bodies. Everything echoed to the output channel or terminal also passes the `Redactor`, which now masks account emails (from `whoami`) and OS user names in home paths. Tests: `secret-exec.test.ts`. The real-account check ("redeploy the trial repo, confirm no env value appears in any terminal or log") is still to do.
 * Installed packages' install scripts run with your privileges (standard npm behaviour; mitigated only by the registry-existence + traceability checks).
 * Redaction is pattern + known-value based; a secret that is neither in `.env` nor shaped like a known token can reach the model if it appears in a source file. Use a self-hosted endpoint (`aiDeploy.openAiBaseUrl`) for code that must not leave your infrastructure.
 * `node_modules` changes are not rolled back (additive; package.json/lockfile are).
@@ -78,19 +81,17 @@ Known remaining risks:
 ## 4. Technical weaknesses (honest list)
 
 1. No provider has been run end-to-end against a real account; CLI flags in `renderDeployer`/`flyDeployer`/`railwayEnvHelper` are unverified against current CLI versions.
-2. AI repair has been verified with a scripted model only. Repair accuracy on real LLM output is **unmeasured**; the metrics store exists so it can be.
-3. Runtime failures are only observed through cloud logs or the build; there is no local "start the server and probe it" smoke step, so port/runtime repairs are verified by build + static check, not by running the app.
+2. AI repair has been verified with a scripted model only. Repair accuracy on real LLM output is **unmeasured**; the harness (`npm run eval`) exists, it just has not been pointed at a model yet.
+3. ~~No runtime smoke step~~ — added (`smokeRun`). It cannot judge apps that need a live database/secrets at boot (reported as inconclusive).
 4. Context retrieval is import-graph based for JS/TS; no symbol-level retrieval, no non-Node runtimes.
 5. Legacy `deploymentInsight` regexes remain for provider-level hints (Railway-centric wording).
-6. Single workspace folder; npm/pnpm/yarn workspace packages not resolved as services.
-7. The legacy deployers are still shell-string based (see above).
+6. Single VS Code workspace folder. Workspace packages are resolved, but per-service provider config is not yet persisted in `.ai-deploy/config.json`.
+7. The Vercel/Fly/Railway deployers are still shell-string based (see above).
 
-## 5. Roadmap (priority order)
+## 5. Remaining work (needs credentials or a model; nothing below is claimed done)
 
-1. **Real-account verification** of Render and Vercel with disposable repos (needs your credentials/authorization) → only then flip `status` to `verified` in `providers/catalog.ts` with a date.
-2. **Live-model evaluation harness**: a corpus of broken fixture repos (Vite, Next, Express, Nest, Prisma, monorepo) run against a real model, reporting repair/regression rate and cost per repair. Replace scripted-model confidence with measurements.
-3. **Runtime smoke verification**: start the built app on a free port with sanitized env, probe it, kill it — verify port/start/runtime repairs for real.
-4. **Render REST API deployer** (key in Secret Storage; no secrets on command lines), then a proper `DeployProvider` interface (`verifyAuth`, `configure`, `deploy`, `status`, `url`) replacing the CLI wrappers.
-5. **Workspace/monorepo resolution** (npm/pnpm/yarn workspaces, turbo/nx) and per-service provider config persisted in `.ai-deploy/config.json`.
-6. **Additional providers** (Netlify, Cloudflare Pages, Cloud Run) — each only after (1)-style verification.
-7. Symbol-level retrieval; Python/Go runtimes.
+1. **Render real check** — redeploy a disposable repo with a real API key; confirm the service goes live, probe the URL with `verifyHttp`, and grep terminal/log output for env values. Then set `render.status = "verified"` + `verifiedOn` in `providers/catalog.ts` and paste the evidence here.
+2. **Vercel real check** with a disposable Vite/Next repo (verify `selectFrontendEnv` keeps backend secrets out of the bundle) → flip status with a date, or fix.
+3. **Fullstack e2e**: Express backend on Render → Vite frontend on Vercel with the backend URL wired through `configureFrontend`.
+4. **Live-model eval**: point `npm run eval` at Ollama or a free-tier endpoint (confirm current free limits first); for every failed fixture decide prompt (`model.ts`) / context (`context.ts`) / safety gate, and add a regression test per fix.
+5. Stretch, only after the above: Netlify, then Cloudflare Pages; symbol-level retrieval; Python/Go. Railway and Fly stay experimental.

@@ -10,6 +10,8 @@ export interface ImportRef {
   spec: string;
   /** Repo-relative path when the specifier resolves to a local file. */
   resolved?: string;
+  /** Set when the specifier is another workspace package of the same monorepo (not an npm dependency). */
+  workspacePackage?: string;
 }
 
 export interface IndexedFile {
@@ -35,6 +37,8 @@ export interface RepoIndex {
   prismaModels: string[];
   routeCount: number;
   truncated: boolean;
+  /** Workspace packages this service imports (name → importing files). */
+  workspaceDeps: Map<string, Set<string>>;
 }
 
 const SOURCE_EXT = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte"];
@@ -97,7 +101,8 @@ function resolveLocal(fromFile: string, spec: string, known: Set<string>): strin
   return candidates.find((c) => known.has(c));
 }
 
-export async function indexRepository(root: string): Promise<RepoIndex> {
+export async function indexRepository(root: string, options: { workspacePackageNames?: string[] } = {}): Promise<RepoIndex> {
+  const wsNames = options.workspacePackageNames ?? [];
   const state = { truncated: false };
   const paths: string[] = [];
   await walk(root, root, paths, state);
@@ -112,7 +117,8 @@ export async function indexRepository(root: string): Promise<RepoIndex> {
     entryPoints: [],
     prismaModels: [],
     routeCount: 0,
-    truncated: state.truncated
+    truncated: state.truncated,
+    workspaceDeps: new Map()
   };
 
   for (const rel of paths) {
@@ -146,7 +152,13 @@ export async function indexRepository(root: string): Promise<RepoIndex> {
         }
         seen.add(spec);
         const resolved = resolveLocal(rel, spec, known);
-        imports.push({ spec, resolved });
+        const ws = resolved ? undefined : wsNames.find((n) => spec === n || spec.startsWith(`${n}/`));
+        imports.push({ spec, resolved, ...(ws ? { workspacePackage: ws } : {}) });
+        if (ws) {
+          const set = index.workspaceDeps.get(ws) ?? new Set<string>();
+          set.add(rel);
+          index.workspaceDeps.set(ws, set);
+        }
         if (resolved) {
           const set = index.importers.get(resolved) ?? new Set<string>();
           set.add(rel);
